@@ -119,7 +119,7 @@ def main():
 
     hProcess = kernel32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid)
     if not hProcess:
-        print(f"OpenProcess failed (WinError {ctypes.get_last_error()}). Try running as Administrator.")
+        print(f"OpenProcess failed (WinError {ctypes.get_last_error()}).")
         sys.exit(1)
 
     buf = ctypes.create_string_buffer(size)

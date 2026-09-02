@@ -1,0 +1,24 @@
+# Python bytecode cache - never worth tracking.
+__pycache__/
+*.py[cod]
+
+# Editor/OS cruft.
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Investigation output: pointer_scan_*.txt (find_pointer_chain.py) and
+# snapshot_*.bin/.txt (dump_snapshot.py) are generated per-run and tied to
+# one specific live game session - heap addresses in them are meaningless
+# after a relaunch, and a full run regenerates them anyway. Ignored by
+# default so `git status` doesn't fill up with throwaway captures every
+# time one of these scripts runs.
+#
+# If a specific capture is actually worth keeping as evidence (the way the
+# existing snapshot_*.{bin,txt} pairs already committed are, cited in the
+# README's Phase 4 findings), force-add it deliberately:
+#   git add -f snapshot_whatever.bin snapshot_whatever.txt
+pointer_scan_*.txt
+snapshot_*.bin
+snapshot_*.txt

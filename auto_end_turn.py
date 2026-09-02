@@ -275,6 +275,34 @@ def find_needle_offsets(buf: bytes, needle: bytes):
     return offsets
 
 
+KNOWN_MEMBER_OFFSETS = {
+    0x000: "Blueprintable",
+    0x010: "Updatable",
+    0x018: "Renderable",
+    0x040: "ComponentListener",
+    0x300: "BuildingGroupListener",
+    0x348: "PlayerListener",
+    0x390: "SelectionControllerListener",
+    0x3D8: "UnitListener",
+    0x420: "WorldListener",
+}
+MIN_EXACT_OFFSET_MATCHES = 8  # out of 9; tolerates one flaky read
+
+
+def verify_candidate_layout(hProcess, candidate_base, absolute_vtables):
+    """Strict structural check: read the 9 known member offsets directly
+    (established empirically in Phase 4) and count how many hold exactly
+    the expected vtable address. Much stronger evidence than 'some
+    vtables found somewhere nearby' - this checks the object's actual
+    known layout, not just proximity."""
+    matches = 0
+    for rel_off, name in KNOWN_MEMBER_OFFSETS.items():
+        value = read_u64(hProcess, candidate_base + rel_off)
+        if value == absolute_vtables.get(name):
+            matches += 1
+    return matches
+
+
 def locate_endturnbutton(hProcess, base):
     """Scan committed private memory for the EndTurnButton vtable cluster.
     Returns the object's base address, or None if not found."""
@@ -304,7 +332,7 @@ def locate_endturnbutton(hProcess, base):
         )
 
         if readable and region_size > 0:
-            CHUNK = 64 * 1024 * 1024
+            CHUNK = 8 * 1024 * 1024  # smaller chunks keep this from hogging CPU/memory bandwidth
             offset = 0
             while offset < region_size:
                 chunk_size = min(CHUNK, region_size - offset)
@@ -343,13 +371,25 @@ def locate_endturnbutton(hProcess, base):
             current = [hit]
     clusters.append(current)
 
-    best_cluster = max(clusters, key=lambda c: len({name for _, name in c}))
-    distinct = {name for _, name in best_cluster}
-    if len(distinct) < 2:
+    # Loose clustering finds CANDIDATES quickly; a strict structural check
+    # (reading the 9 known member offsets directly and comparing exact
+    # values) decides which one, if any, is actually accepted - far
+    # stronger evidence than "2+ vtables found somewhere nearby."
+    best_match = None
+    for cluster in clusters:
+        distinct = {name for _, name in cluster}
+        if len(distinct) < 2:
+            continue
+        candidate_base = cluster[0][0]
+        matches = verify_candidate_layout(hProcess, candidate_base, targets)
+        if best_match is None or matches > best_match[1]:
+            best_match = (candidate_base, matches)
+
+    if best_match is None or best_match[1] < MIN_EXACT_OFFSET_MATCHES:
         return None
 
-    cluster_base = best_cluster[0][0]
-    print(f"Found object base 0x{cluster_base:016X} ({len(distinct)}/9 vtables matched)")
+    cluster_base, matches = best_match
+    print(f"Found object base 0x{cluster_base:016X} ({matches}/9 known offsets verified exactly)")
     return cluster_base
 
 
@@ -406,12 +446,12 @@ def main():
 
     base = find_module_base(pid, "Gladius.exe")
     if base is None:
-        print("Could not resolve module base (try running as Administrator).")
+        print("Could not resolve module base.")
         sys.exit(1)
 
     hProcess = kernel32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid)
     if not hProcess:
-        print(f"OpenProcess failed (WinError {ctypes.get_last_error()}). Try running as Administrator.")
+        print(f"OpenProcess failed (WinError {ctypes.get_last_error()}).")
         sys.exit(1)
 
     object_base = locate_endturnbutton(hProcess, base)

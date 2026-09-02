@@ -18,8 +18,10 @@ This tool ONLY:
 It never suspends the process, sets breakpoints, writes memory, injects
 code, or sends input. Safe to run while playing normally.
 
-If OpenProcess fails with an access-denied style error, try running this
-script from an elevated (Administrator) terminal.
+This should normally work fine unelevated, since it's just reading a
+same-privilege process's memory - if OpenProcess fails, that's worth
+diagnosing from the printed WinError code rather than reaching for
+Administrator by default. Nothing in this tool needs elevation.
 
 Usage:
     python find_endturnbutton.py
@@ -197,6 +199,42 @@ def find_needle_offsets(buf: bytes, needle: bytes):
     return offsets
 
 
+def read_u64(hProcess, address):
+    buf = ctypes.create_string_buffer(8)
+    bytes_read = ctypes.c_size_t(0)
+    ok = kernel32.ReadProcessMemory(hProcess, ctypes.c_void_p(address), buf, 8, ctypes.byref(bytes_read))
+    if not ok or bytes_read.value != 8:
+        return None
+    return struct.unpack("<Q", buf.raw)[0]
+
+
+KNOWN_MEMBER_OFFSETS = {
+    0x000: "Blueprintable",
+    0x010: "Updatable",
+    0x018: "Renderable",
+    0x040: "ComponentListener",
+    0x300: "BuildingGroupListener",
+    0x348: "PlayerListener",
+    0x390: "SelectionControllerListener",
+    0x3D8: "UnitListener",
+    0x420: "WorldListener",
+}
+
+
+def verify_candidate_layout(hProcess, candidate_base, absolute_vtables):
+    """Strict structural check: read the 9 known member offsets directly
+    (established empirically in Phase 4) and count how many hold exactly
+    the expected vtable address. Used here as an annotation alongside
+    every candidate cluster - this script's job is to show a human all
+    plausible candidates, not to silently decide between them."""
+    matches = 0
+    for rel_off, name in KNOWN_MEMBER_OFFSETS.items():
+        value = read_u64(hProcess, candidate_base + rel_off)
+        if value == absolute_vtables.get(name):
+            matches += 1
+    return matches
+
+
 def main():
     proc_name = "Gladius.exe"
     print(f"Looking for {proc_name} ...")
@@ -208,7 +246,7 @@ def main():
 
     base = find_module_base(pid, proc_name)
     if base is None:
-        print("Could not resolve module base address (try running this script as Administrator).")
+        print("Could not resolve module base address.")
         sys.exit(1)
     print(f"Gladius.exe module base: 0x{base:016X}")
 
@@ -222,7 +260,7 @@ def main():
     hProcess = kernel32.OpenProcess(PROCESS_ACCESS, False, pid)
     if not hProcess:
         err = ctypes.get_last_error()
-        print(f"\nOpenProcess failed (WinError {err}). Try running this script as Administrator.")
+        print(f"\nOpenProcess failed (WinError {err}).")
         sys.exit(1)
 
     print("\nScanning committed private memory for vtable pointers (read-only, game keeps running)...")
@@ -250,7 +288,7 @@ def main():
         )
 
         if readable and region_size > 0:
-            CHUNK = 64 * 1024 * 1024  # 64MB max per read
+            CHUNK = 8 * 1024 * 1024  # smaller chunks keep this from hogging CPU/memory bandwidth
             offset = 0
             while offset < region_size:
                 chunk_size = min(CHUNK, region_size - offset)
@@ -275,7 +313,6 @@ def main():
         addr = region_base + region_size
 
     elapsed = time.time() - t0
-    kernel32.CloseHandle(hProcess)
 
     print(
         f"\nScanned {regions_scanned} private committed regions, "
@@ -290,6 +327,7 @@ def main():
             "  - the object lives in a memory region type other than MEM_PRIVATE\n"
             "    (tell me and we'll widen the filter)\n"
         )
+        kernel32.CloseHandle(hProcess)
         return
 
     all_hits.sort(key=lambda h: h[0])
@@ -312,12 +350,21 @@ def main():
         if len(distinct) >= 2:
             found_any = True
             cluster_base = cluster[0][0]
-            print(f"\n  Candidate object base ~ 0x{cluster_base:016X}  ({len(distinct)}/9 vtables matched)")
+            exact_matches = verify_candidate_layout(hProcess, cluster_base, targets)
+            verdict = " <-- matches all 9 known offsets exactly" if exact_matches == 9 else (
+                f" <-- only {exact_matches}/9 known offsets match exactly, likely NOT the real object"
+            )
+            print(
+                f"\n  Candidate object base ~ 0x{cluster_base:016X}  "
+                f"({len(distinct)}/9 vtables nearby, {exact_matches}/9 exact-offset matches){verdict}"
+            )
             for address, name in cluster:
                 print(f"    +0x{address - cluster_base:04X}  0x{address:016X}  vtable-for-{name}")
 
     if not found_any:
         print("  (none - only isolated single-vtable hits found; see raw hit count above)")
+
+    kernel32.CloseHandle(hProcess)
 
 
 if __name__ == "__main__":
