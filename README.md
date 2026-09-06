@@ -296,7 +296,7 @@ map to, likely `0` and/or `3`) - not seen yet, but irrelevant to
 confidence in the `==2` check since no collision has occurred with any
 value seen so far.
 
-## Where we left off / next steps
+## Where we left off / next steps (updated 2026-09-05)
 
 **Detection work (Phases 1-4) is done and validated** — `find_endturnbutton.py`
 locates the object, `poll_endturn_state.py` reliably reports its state
@@ -354,14 +354,27 @@ End Turn now reliably ends the turn.
   prints "Gladius lost focus" / "Gladius is now focused" on any change,
   independent of button state. Not yet retested live.
 
-**Remaining:**
-1. Playtest the new focus-change notification on Windows (tab away/back
-   a few times, confirm the messages print as expected).
-2. Optional extra rigor: capture the two still-unconfirmed states
-   (`Execute Queued Orders`, `Clear Notifications`) if they come up
-   naturally during play - not required, no collision risk found so far.
+**Remaining from Phase 4 / auto_end_turn.py:**
+1. Playtest the focus-change notification on Windows (tab away/back a
+   few times, confirm the messages print as expected).
+2. Optional: capture the two still-unconfirmed states (`Execute Queued
+   Orders`, `Clear Notifications`) if they come up naturally — not
+   required, no collision risk found so far.
 
-## Phase 5 — Pointer chain tracing: tooling built, not yet run
+**Current status of the object locator (2026-09-05):**
+- The reliable locator is the vtable structural scan in
+  `locate_endturnbutton()`. It finds the object via structural
+  fingerprint, not heap address. 9/9 exact vtable slot matches observed
+  every session; requires ≥8/9 to accept.
+- A fast pointer-chain shortcut (`locate_endturnbutton_fast()`) is
+  present in both scripts and tried first. The hardcoded chain constants
+  are session-specific paths, not verified stable anchors. The code
+  falls back to the vtable scan when the chain returns nothing.
+- The single-needle vtable scan optimization is implemented (see Phase 6)
+  but not yet measured on fresh launches. The ~90s scan is still the
+  fallback you will see until timing is confirmed.
+
+## Phase 5 — Pointer chain tracing: investigated, chain approach shelved
 
 Goal: replace the ~90s full-heap vtable scan (paid every launch by
 `find_endturnbutton.py`, `poll_endturn_state.py`, and `auto_end_turn.py`
@@ -627,25 +640,166 @@ to that case.
   that owns the vector" - a different technique this tool doesn't
   currently implement.
 
+### Forward BFS investigation — 2026-09-05: chain approach shelved
+
+After the backward-climb sessions above found no static anchor, we tried
+a complementary forward approach: enumerate all heap pointers in
+`.data` (RVA `0xB5A000`, size `0x84730`) and do a BFS outward through
+the heap to find if any static root reaches `EndTurnButton` within a
+bounded number of hops. Tools built: `scan_data_section.py` (enumerates
+`.data` heap pointers) and `trace_from_static.py` (BFS from all static
+roots to a target address).
+
+**Three sessions, three different paths (confirmed observations):**
+
+| Session | Anchor RVA | Offsets |
+|---|---|---|
+| 1 (2026-09-05) | `0xBD98F8` | `[0x80, 0x28, 0x490, 0x4A8]` |
+| 2 (2026-09-05) | `0xBD98E8` | `[0x1A8, 0x1D8, 0x0]` |
+| 3 (2026-09-05) | `0xB62790` | `[0x3C0, 0x4A8, 0x118]` |
+
+All three paths are real — they each actually reach `EndTurnButton` in
+that session. They differ because BFS stops at the *first* path it
+finds, and the heap graph has many short incidental paths. Finding three
+different paths does not prove that no stable canonical path exists;
+it proves that this BFS technique cannot reliably find one.
+
+**Multi-path enumeration: BFS exploded, terminated.**
+We modified `trace_from_static.py` to record all paths (not just the
+first) and compare them across sessions. The BFS visited over 2.7 million
+nodes with a frontier exceeding 1 million nodes and was still growing —
+the game's heap is an extremely dense reference graph where almost any
+region can reach almost any other within 3–5 hops. The run was killed
+before completing.
+
+**Interpretation (not proof):** the heap's density means generic BFS
+produces many millions of incidental paths to any given object, and
+there is no practical way to distinguish "stable ownership chain" from
+"accidental short path" by BFS alone. Finding a canonical engine
+ownership chain (if one exists) would likely require semantic reverse
+engineering — reading the disassembly to understand which pointer fields
+represent actual ownership rather than incidental references.
+
+**Consequence for the hardcoded fast-path in the scripts:** the fast
+pointer chain constants in `poll_endturn_state.py` and
+`auto_end_turn.py` (`CHAIN_ANCHOR_RVA`, `CHAIN_OFFSETS`) are
+**session-specific paths that happened to work when found**, not
+verified stable anchors. The code tries this fast path first and falls
+back to the vtable scan on failure, so it degrades gracefully. Do not
+treat those constants as reliable until cross-session stability is
+demonstrated; they are a speculative shortcut, not a solved problem.
+
+## Phase 6 — Vtable scan profiling and single-needle optimization
+
+### Performance profiling (confirmed observations, 2026-09-05)
+
+Added timing instrumentation to `locate_endturnbutton()` to separate
+memory-read time from pattern-search time. One measured run:
+
+| Component | Time |
+|---|---|
+| `ReadProcessMemory` / `VirtualQueryEx` | **8.2 s** |
+| Python `bytes.find()` pattern search (9 needles) | **82.6 s** |
+| Other (VirtualQueryEx overhead, Python overhead) | 3.1 s |
+| **Total** | **93.9 s** |
+
+The bottleneck is entirely in repeated Python-level `bytes.find()` calls
+over the same memory buffer — once per vtable needle per chunk. Memory
+reads are not the bottleneck.
+
+Also measured: all 9 vtables each appeared exactly **1 time** in private
+committed memory during this session. The object fingerprint is uniquely
+identifying in this process.
+
+### Single-needle optimization (implemented, not yet measured on fresh launches)
+
+Since all 9 vtables are equally rare (1 hit each), we only need to scan
+for one. The updated `locate_endturnbutton()` in both scripts now:
+
+1. Searches memory for only the **WorldListener** vtable (RVA `0x664F38`,
+   known object offset `+0x420`).
+2. For each hit: `candidate_base = hit_addr - 0x420`.
+3. Verifies all 9 vtable slots at their known exact offsets
+   (requiring ≥8/9 matches). No clustering step.
+
+This eliminates 8 of the 9 pattern-search passes. Based on the profiling
+above, the rough hypothesis is that scan time drops from ~94 s to
+somewhere around 18–20 s. **This is a projection, not a measured result.**
+Actual timing on fresh cold launches should be recorded before treating
+this as established.
+
+### Bug fixed during this work
+
+The state field at `EndTurnButton + 0x468` is **32 bits wide**, not 64.
+Reading it with `read_u64` produced correct low bytes but garbage upper
+bytes (e.g. `0x3030783000000002` instead of `2`). Fixed by adding
+`read_u32()` and using it for all state-field reads in both scripts.
+Pointer traversal still uses `read_u64`.
+
+State 7 ("Please Wait") also added to `STATE_NAMES` in both scripts.
+
+### Next-session checklist (not yet done)
+
+- Run `poll_endturn_state.py` or `auto_end_turn.py` on multiple
+  completely fresh Gladius launches and record the actual scan timing
+  from the "Scan done in X.Xs" line.
+- Confirm the single-needle locator finds the object correctly and
+  achieves 9/9 on the structural fingerprint.
+- If memory reads become the dominant cost after the pattern-search
+  improvement, investigate region selection. If pattern search remains
+  dominant, investigate the matcher (e.g. a native extension or mmap).
+
+### Future hypothesis: region-level pre-filter (not yet investigated)
+
+We now know what `EndTurnButton` looks like structurally. We do not yet
+know whether the memory region or allocation *containing* it has
+reproducible characteristics across launches.
+
+After confirming the single-needle scanner on several cold launches,
+record the `VirtualQueryEx` properties of the containing region for each
+confirmed find: `AllocationBase`, `RegionSize`, `Type`, `State`,
+`Protect`, and any other structural attributes visible from the outside.
+If these are consistent across launches, they could serve as a first-stage
+filter — reject regions that don't match, then apply the single-needle
+scan only to what remains. This could reduce the amount of memory that
+needs to be searched without hardcoding fragile absolute heap addresses.
+
+**Do not assume this filter is viable until measurements demonstrate it.**
+A possible staged locator (if evidence supports each stage):
+
+1. Enumerate committed private memory via `VirtualQueryEx`.
+2. Reject regions whose structural properties don't match the empirically
+   established profile (only if such a profile is found to be stable).
+3. Search remaining regions for the WorldListener vtable.
+4. Back-calculate candidate object base from the known member offset.
+5. Verify the tight early fingerprint (`+0x000`, `+0x010`, `+0x018`,
+   `+0x040`) cheaply.
+6. Verify the remaining known members (`+0x300`, `+0x348`, `+0x390`,
+   `+0x3D8`, `+0x420`).
+7. Read and poll state at `+0x468`.
+
 ## Future work / ideas for later (not started)
 
-The pointer-chain approach (the "real fix" for the ~90s per-launch scan)
-is now being pursued directly as Phase 5, above.
+The generic-BFS pointer-chain approach has been shelved (see Phase 5 /
+Phase 6 above). The single-needle vtable scan is the current active
+optimization path.
 
 **Deliberately not pursuing for now — decided against, not just
 untried:**
-- Narrowing the scan to `GetProcessHeaps`/`HeapWalk`, parallelizing the
-  scan, a background tray watcher, and compiling to a PyInstaller `.exe`
-  were all considered as cheaper alternatives to the pointer chain.
-  Decided against for two reasons: (1) none of them eliminate the
-  underlying wait the way the pointer chain does, and (2) a compiled
-  `.exe` / background tray app in particular cuts against a separate,
-  explicit goal for this project — distributing it (with the
-  developer's permission, being sought separately) in a way that reads
-  as trustworthy rather than "random stranger's binary that reads game
-  memory," which argues for staying as plain, readable source a user
-  runs themselves rather than packaging it up further. Revisit if the
-  pointer chain turns out to be a dead end.
+- `GetProcessHeaps`/`HeapWalk` as a scan narrower: may be revisited now
+  that the pointer-chain avenue is shelved, if the single-needle scan
+  still proves too slow after measurement.
+- Parallelizing the scan across threads: viable if pattern search
+  remains the dominant cost after the single-needle change. Not worth
+  implementing until the single-needle timing is measured.
+- A background tray watcher and compiling to a PyInstaller `.exe` were
+  considered as distribution improvements. Still decided against: the
+  goal is a readable `.py` a user runs themselves, not a binary that
+  looks like "random stranger's game-memory reader." Revisit only if
+  distribution requirements change.
+- Canonical engine ownership chain via disassembly: the only remaining
+  viable pointer-chain avenue. Would require reading Gladius assembly to
+  identify which pointers represent true ownership. No immediate plans.
 
 ## Key reference facts
 

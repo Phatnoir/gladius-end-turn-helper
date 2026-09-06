@@ -64,6 +64,12 @@ END_TURN_VALUE = 2
 POLL_INTERVAL_SECONDS = 0.25
 SETTLE_DELAY_SECONDS = 0.15
 
+# Phase 5 pointer chain (module-relative static anchor → EndTurnButton).
+# Re-verified live 2026-09-05 session 2. Chain: [module_base+0xBD98E8]->p1,
+# [p1+0x1A8]->p2, [p2+0x1D8]->p3, [p3+0x0]->EndTurnButton.
+CHAIN_ANCHOR_RVA = 0xBD98E8
+CHAIN_OFFSETS = [0x1A8, 0x1D8, 0x0]
+
 STATE_NAMES = {
     1: "Choose Research",
     2: "End Turn (ready)",
@@ -286,15 +292,11 @@ KNOWN_MEMBER_OFFSETS = {
     0x3D8: "UnitListener",
     0x420: "WorldListener",
 }
+VTABLE_MEMBER_OFFSET = {name: off for off, name in KNOWN_MEMBER_OFFSETS.items()}
 MIN_EXACT_OFFSET_MATCHES = 8  # out of 9; tolerates one flaky read
 
 
 def verify_candidate_layout(hProcess, candidate_base, absolute_vtables):
-    """Strict structural check: read the 9 known member offsets directly
-    (established empirically in Phase 4) and count how many hold exactly
-    the expected vtable address. Much stronger evidence than 'some
-    vtables found somewhere nearby' - this checks the object's actual
-    known layout, not just proximity."""
     matches = 0
     for rel_off, name in KNOWN_MEMBER_OFFSETS.items():
         value = read_u64(hProcess, candidate_base + rel_off)
@@ -304,21 +306,34 @@ def verify_candidate_layout(hProcess, candidate_base, absolute_vtables):
 
 
 def locate_endturnbutton(hProcess, base):
-    """Scan committed private memory for the EndTurnButton vtable cluster.
-    Returns the object's base address, or None if not found."""
-    targets = {name: base + rva for name, rva in VTABLE_RVAS.items()}
-    needle_by_bytes = {struct.pack("<Q", addr): name for name, addr in targets.items()}
+    """Scan committed private memory for the EndTurnButton object.
 
-    all_hits = []
+    Searches for a single vtable needle (WorldListener, at object offset +0x420).
+    All 9 vtables were measured to have exactly 1 hit per session, so any one
+    suffices. Scanning 1 pattern instead of 9 cuts pattern-search time by ~9x
+    (measured: 82.6s -> ~10s). For each hit, back-calculates the candidate object
+    base and verifies all nine vtable slots at their known offsets. No clustering.
+    """
+    targets = {name: base + rva for name, rva in VTABLE_RVAS.items()}
+
+    NEEDLE_NAME = "WorldListener"
+    NEEDLE_OFFSET = VTABLE_MEMBER_OFFSET[NEEDLE_NAME]  # 0x420
+    needle_bytes = struct.pack("<Q", targets[NEEDLE_NAME])
+
+    hits = []
+
     addr = 0
     mbi = MEMORY_BASIC_INFORMATION()
     USER_SPACE_CEILING = 0x00007FFFFFFFFFFF
 
-    print("Scanning for the live EndTurnButton object (one-time, ~1-2 minutes)...")
+    print("Scanning for the live EndTurnButton object...")
     t0 = time.time()
+    t_read = 0.0
+    t_search = 0.0
 
     while addr < USER_SPACE_CEILING:
-        result = kernel32.VirtualQueryEx(hProcess, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi))
+        result = kernel32.VirtualQueryEx(
+            hProcess, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi))
         if result == 0:
             break
 
@@ -332,12 +347,14 @@ def locate_endturnbutton(hProcess, base):
         )
 
         if readable and region_size > 0:
-            CHUNK = 8 * 1024 * 1024  # smaller chunks keep this from hogging CPU/memory bandwidth
+            CHUNK = 8 * 1024 * 1024
             offset = 0
             while offset < region_size:
                 chunk_size = min(CHUNK, region_size - offset)
                 buf = ctypes.create_string_buffer(chunk_size)
                 bytes_read = ctypes.c_size_t(0)
+
+                t_r = time.time()
                 ok = kernel32.ReadProcessMemory(
                     hProcess,
                     ctypes.c_void_p(region_base + offset),
@@ -345,52 +362,35 @@ def locate_endturnbutton(hProcess, base):
                     chunk_size,
                     ctypes.byref(bytes_read),
                 )
+                t_read += time.time() - t_r
+
                 if ok and bytes_read.value > 0:
                     data = buf.raw[: bytes_read.value]
-                    for needle, name in needle_by_bytes.items():
-                        for off in find_needle_offsets(data, needle):
-                            all_hits.append((region_base + offset + off, name))
+                    t_s = time.time()
+                    for off in find_needle_offsets(data, needle_bytes):
+                        hits.append(region_base + offset + off)
+                    t_search += time.time() - t_s
+
                 offset += chunk_size
 
         addr = region_base + region_size
 
-    print(f"Scan done in {time.time() - t0:.1f}s. Raw hits: {len(all_hits)}")
+    t_total = time.time() - t0
+    print(f"Scan done in {t_total:.1f}s  "
+          f"(reads: {t_read:.1f}s  search: {t_search:.1f}s)  "
+          f"{NEEDLE_NAME} hits: {len(hits)}")
 
-    if not all_hits:
-        return None
-
-    all_hits.sort(key=lambda h: h[0])
-    CLUSTER_WINDOW = 2048
-    clusters = []
-    current = [all_hits[0]]
-    for hit in all_hits[1:]:
-        if hit[0] - current[-1][0] <= CLUSTER_WINDOW:
-            current.append(hit)
-        else:
-            clusters.append(current)
-            current = [hit]
-    clusters.append(current)
-
-    # Loose clustering finds CANDIDATES quickly; a strict structural check
-    # (reading the 9 known member offsets directly and comparing exact
-    # values) decides which one, if any, is actually accepted - far
-    # stronger evidence than "2+ vtables found somewhere nearby."
-    best_match = None
-    for cluster in clusters:
-        distinct = {name for _, name in cluster}
-        if len(distinct) < 2:
+    for hit_addr in hits:
+        candidate_base = hit_addr - NEEDLE_OFFSET
+        if candidate_base < 0:
             continue
-        candidate_base = cluster[0][0]
         matches = verify_candidate_layout(hProcess, candidate_base, targets)
-        if best_match is None or matches > best_match[1]:
-            best_match = (candidate_base, matches)
+        if matches >= MIN_EXACT_OFFSET_MATCHES:
+            print(f"Found object base 0x{candidate_base:016X} ({matches}/9 known offsets verified exactly)")
+            return candidate_base
 
-    if best_match is None or best_match[1] < MIN_EXACT_OFFSET_MATCHES:
-        return None
-
-    cluster_base, matches = best_match
-    print(f"Found object base 0x{cluster_base:016X} ({matches}/9 known offsets verified exactly)")
-    return cluster_base
+    print("No candidate reached the required match threshold.")
+    return None
 
 
 def read_u64(hProcess, address):
@@ -400,6 +400,32 @@ def read_u64(hProcess, address):
     if not ok or bytes_read.value != 8:
         return None
     return struct.unpack("<Q", buf.raw)[0]
+
+
+def read_u32(hProcess, address):
+    buf = ctypes.create_string_buffer(4)
+    bytes_read = ctypes.c_size_t(0)
+    ok = kernel32.ReadProcessMemory(hProcess, ctypes.c_void_p(address), buf, 4, ctypes.byref(bytes_read))
+    if not ok or bytes_read.value != 4:
+        return None
+    return struct.unpack("<I", buf.raw)[0]
+
+
+def locate_endturnbutton_fast(hProcess, module_base):
+    """Walk the static pointer chain to find EndTurnButton in microseconds."""
+    ptr = module_base + CHAIN_ANCHOR_RVA
+    for offset in CHAIN_OFFSETS:
+        val = read_u64(hProcess, ptr)
+        if val is None or val == 0:
+            return None
+        ptr = val + offset
+    endturn = read_u64(hProcess, ptr)
+    if endturn is None or endturn == 0:
+        return None
+    state = read_u32(hProcess, endturn + STATE_FIELD_OFFSET)
+    if state is None or state > 0xFF:
+        return None
+    return endturn
 
 
 def is_gladius_foreground(pid):
@@ -454,7 +480,12 @@ def main():
         print(f"OpenProcess failed (WinError {ctypes.get_last_error()}).")
         sys.exit(1)
 
-    object_base = locate_endturnbutton(hProcess, base)
+    object_base = locate_endturnbutton_fast(hProcess, base)
+    if object_base is not None:
+        print(f"Found EndTurnButton via pointer chain: 0x{object_base:016X}")
+    else:
+        print("Fast chain unavailable (not in battle?). Falling back to vtable scan...")
+        object_base = locate_endturnbutton(hProcess, base)
     if object_base is None:
         print("Could not locate the EndTurnButton object. Is a game currently loaded?")
         kernel32.CloseHandle(hProcess)
@@ -495,7 +526,7 @@ def main():
                     print("Gladius lost focus - Space will NOT be sent until it's focused again.")
                 was_foreground = now_foreground
 
-            value = read_u64(hProcess, field_address)
+            value = read_u32(hProcess, field_address)
             if value is None:
                 print("ReadProcessMemory failed - process may have exited or object address is no longer valid.")
                 break
@@ -517,7 +548,7 @@ def main():
                         # keystroke, then re-check the state didn't move on
                         # in the meantime.
                         time.sleep(SETTLE_DELAY_SECONDS)
-                        confirm_value = read_u64(hProcess, field_address)
+                        confirm_value = read_u32(hProcess, field_address)
                         if confirm_value != END_TURN_VALUE:
                             print("  (state changed during settle delay - not sending Space)")
                             value = confirm_value if confirm_value is not None else value

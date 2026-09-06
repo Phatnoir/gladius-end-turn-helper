@@ -1,0 +1,13 @@
+Found Gladius.exe, PID 26200.
+Fast chain unavailable (not in battle?). Falling back to vtable scan...
+Scanning for the live EndTurnButton object (one-time, ~1-2 minutes)...
+Scan done in 92.0s  (memory reads: 8.1s  pattern search: 81.0s  other: 3.0s)  Raw hits: 9
+Vtable hit counts:  Blueprintable:1  Updatable:1  Renderable:1  ComponentListener:1  BuildingGroupListener:1  PlayerListener:1  SelectionControllerListener:1  UnitListener:1  WorldListener:1
+Using 'Blueprintable' (1 hits, object offset +0x0) as primary search needle.
+Found object base 0x000001632D414BC0 (9/9 known offsets verified exactly)
+
+Polling +0x468 at 0x000001632D415028 every 0.25s.
+Play normally. Press Ctrl+C to stop.
+
+[20:49:14] state = 9   Skip Unit
+ReadProcessMemory failed - process may have exited or object address is no longer valid.

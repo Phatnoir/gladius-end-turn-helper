@@ -1,0 +1,31 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python find_pointer_chain.py)",
+      "Bash(python find_pointer_chain.py 0x0000020344732FC8)",
+      "Bash(python find_pointer_chain.py 0x0000020342AAF8E0)",
+      "Bash(python find_pointer_chain.py 0x000002033A7B4210)",
+      "Bash(python find_pointer_chain.py 0x000002033A81A950)",
+      "Bash(python find_pointer_chain.py 0x0000020344732BF0)",
+      "Bash(python find_pointer_chain.py 0x000002032D4B1150)",
+      "Bash(python find_pointer_chain.py 0x000002033FC87800)",
+      "Bash(python dump_snapshot.py 0x0000020335780000 vtable_probe_3578 \"probing start of 0x35780xxx object for vtable\" 0x80)",
+      "Bash(python find_pointer_chain.py 0x0000020335780000)",
+      "Bash(python dump_snapshot.py 0x0000020335770000 pre_array \"bytes before 0x35780000 array\" 0x200)",
+      "Bash(python find_pointer_chain.py 0x0000020334809CA0)",
+      "Bash(python find_pointer_chain.py 0x000002033A81A928)",
+      "Bash(python find_pointer_chain.py 0x0000020337A602C0)",
+      "Bash(python find_pointer_chain.py 0x000002033A810710)",
+      "Bash(python3 *)",
+      "Bash(python \"C:/Users/Phatnoir/Documents/Developer/GladiusEndTurnHelper/find_pointer_chain.py\" --help)",
+      "Bash(python *)",
+      "Bash(python poll_endturn_state.py)",
+      "Bash(echo \"PID: $!\")",
+      "Bash(tee scan_output.txt)",
+      "Bash(echo \"Background PID: $!\")",
+      "Bash(kill 3997)",
+      "Bash(tee trace_output.txt)",
+      "Bash(kill 6624)"
+    ]
+  }
+}
