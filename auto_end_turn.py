@@ -62,7 +62,7 @@ MAX_PATH = 260
 STATE_FIELD_OFFSET = 0x468
 END_TURN_VALUE = 2
 POLL_INTERVAL_SECONDS = 0.25
-SETTLE_DELAY_SECONDS = 0.15
+SETTLE_DELAY_SECONDS = 0.35
 
 # Phase 5 pointer chain (module-relative static anchor → EndTurnButton).
 # Re-verified live 2026-09-05 session 2. Chain: [module_base+0xBD98E8]->p1,
