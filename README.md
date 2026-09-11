@@ -281,6 +281,7 @@ diffing):
 |---|---|
 | 1 | Choose Research |
 | **2** | **End Turn (ready)** |
+| 3 | Execute Queued Orders |
 | 4 | Exit City |
 | 5 | Order City |
 | 6 | Order Units |
@@ -288,11 +289,10 @@ diffing):
 | 8 | Skip City |
 | 9 | Skip Unit |
 
-Eight distinct non-2 values confirmed live across a real multi-turn
-session, `2` appearing only and exactly at genuine "End Turn" moments
+Nine distinct non-2 values confirmed live across real multi-turn
+sessions, `2` appearing only and exactly at genuine "End Turn" moments
 every time. Detection is considered **validated**. Remaining unconfirmed:
-`Execute Queued Orders` and `Clear Notifications` (whichever values those
-map to, likely `0` and/or `3`) - not seen yet, but irrelevant to
+`Clear Notifications` (likely `0`) - not seen yet, but irrelevant to
 confidence in the `==2` check since no collision has occurred with any
 value seen so far.
 
@@ -334,6 +334,13 @@ yet re-tested live against the Research case specifically.
 **Settle-delay fix confirmed working** — retested live, Choose Research ->
 End Turn now reliably ends the turn.
 
+**Settle delay tuning (updated 2026-09-11):** 150ms still occasionally
+missed the Choose Research -> End Turn transition in later play, so the
+delay was raised to 350ms, which fixed it. Once 350ms had run reliably
+across further sessions, it was brought back down to **250ms** as a
+middle ground — still comfortably clear of the closing-UI race, with
+less added latency on every End Turn press than 350ms.
+
 **Two more things found in the same playtest:**
 
 - **State `2` can appear before you're actually in the turn loop** (e.g.
@@ -361,18 +368,21 @@ End Turn now reliably ends the turn.
    Orders`, `Clear Notifications`) if they come up naturally — not
    required, no collision risk found so far.
 
-**Current status of the object locator (2026-09-05):**
+**Current status of the object locator (updated 2026-09-11):**
 - The reliable locator is the vtable structural scan in
   `locate_endturnbutton()`. It finds the object via structural
   fingerprint, not heap address. 9/9 exact vtable slot matches observed
   every session; requires ≥8/9 to accept.
-- A fast pointer-chain shortcut (`locate_endturnbutton_fast()`) is
-  present in both scripts and tried first. The hardcoded chain constants
-  are session-specific paths, not verified stable anchors. The code
-  falls back to the vtable scan when the chain returns nothing.
 - The single-needle vtable scan optimization is implemented (see Phase 6)
-  but not yet measured on fresh launches. The ~90s scan is still the
-  fallback you will see until timing is confirmed.
+  but not yet measured on fresh launches. The ~90s scan is still what
+  you will see until timing is confirmed.
+- The fast pointer-chain shortcut (`locate_endturnbutton_fast()`,
+  `CHAIN_ANCHOR_RVA`/`CHAIN_OFFSETS`) that used to be tried first in both
+  `poll_endturn_state.py` and `auto_end_turn.py` has been **removed**.
+  It was always documented as a session-specific path rather than a
+  verified stable anchor (see Phase 5), and it never panned out as a
+  reliable shortcut in practice, so it was cut rather than kept as dead
+  weight. Both scripts now go straight to the vtable scan every run.
 
 ## Phase 5 — Pointer chain tracing: investigated, chain approach shelved
 
@@ -682,12 +692,14 @@ represent actual ownership rather than incidental references.
 
 **Consequence for the hardcoded fast-path in the scripts:** the fast
 pointer chain constants in `poll_endturn_state.py` and
-`auto_end_turn.py` (`CHAIN_ANCHOR_RVA`, `CHAIN_OFFSETS`) are
+`auto_end_turn.py` (`CHAIN_ANCHOR_RVA`, `CHAIN_OFFSETS`) were
 **session-specific paths that happened to work when found**, not
-verified stable anchors. The code tries this fast path first and falls
-back to the vtable scan on failure, so it degrades gracefully. Do not
-treat those constants as reliable until cross-session stability is
-demonstrated; they are a speculative shortcut, not a solved problem.
+verified stable anchors. The code tried this fast path first and fell
+back to the vtable scan on failure, so it degraded gracefully, but
+cross-session stability was never demonstrated — it stayed a speculative
+shortcut, not a solved problem. **Removed 2026-09-11** (see the object
+locator status note above): rather than keep an unreliable shortcut
+around indefinitely, both scripts now always use the vtable scan.
 
 ## Phase 6 — Vtable scan profiling and single-needle optimization
 
@@ -800,6 +812,25 @@ untried:**
 - Canonical engine ownership chain via disassembly: the only remaining
   viable pointer-chain avenue. Would require reading Gladius assembly to
   identify which pointers represent true ownership. No immediate plans.
+  
+**Notes from playtesting (2026-09-11):**
+
+- State `3` identified as `Execute Queued Orders` — updated in the state
+  table above and in `STATE_NAMES` in both `poll_endturn_state.py` and
+  `auto_end_turn.py`.
+- Idea for later: a small JSON config file to make the set of
+  auto-press states user-configurable, instead of hardcoding `== 2`
+  (End Turn) as the only trigger — e.g. letting a user opt in to
+  auto-advancing on `Execute Queued Orders` too, or whichever other
+  states make sense for their playstyle. Not started.
+- Gameplay caution, unconfirmed: if `Execute Queued Orders` is left
+  until the last available button-worthy state and one of the queued
+  units runs into an enemy along its path, it may skip that unit's
+  attack chance for the turn. Not yet verified against `auto_end_turn.py`
+  specifically since the helper never fires on state `3` — noted here as
+  a gameplay behavior to watch for, and as a reason to be cautious if the
+  JSON-config idea above ever adds `3` to the auto-press set.
+
 
 ## Key reference facts
 

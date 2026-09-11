@@ -62,17 +62,12 @@ MAX_PATH = 260
 STATE_FIELD_OFFSET = 0x468
 END_TURN_VALUE = 2
 POLL_INTERVAL_SECONDS = 0.25
-SETTLE_DELAY_SECONDS = 0.35
-
-# Phase 5 pointer chain (module-relative static anchor → EndTurnButton).
-# Re-verified live 2026-09-05 session 2. Chain: [module_base+0xBD98E8]->p1,
-# [p1+0x1A8]->p2, [p2+0x1D8]->p3, [p3+0x0]->EndTurnButton.
-CHAIN_ANCHOR_RVA = 0xBD98E8
-CHAIN_OFFSETS = [0x1A8, 0x1D8, 0x0]
+SETTLE_DELAY_SECONDS = 0.25
 
 STATE_NAMES = {
     1: "Choose Research",
     2: "End Turn (ready)",
+    3: "Execute Queued Orders",
     4: "Exit City",
     5: "Order City",
     6: "Order Units",
@@ -411,23 +406,6 @@ def read_u32(hProcess, address):
     return struct.unpack("<I", buf.raw)[0]
 
 
-def locate_endturnbutton_fast(hProcess, module_base):
-    """Walk the static pointer chain to find EndTurnButton in microseconds."""
-    ptr = module_base + CHAIN_ANCHOR_RVA
-    for offset in CHAIN_OFFSETS:
-        val = read_u64(hProcess, ptr)
-        if val is None or val == 0:
-            return None
-        ptr = val + offset
-    endturn = read_u64(hProcess, ptr)
-    if endturn is None or endturn == 0:
-        return None
-    state = read_u32(hProcess, endturn + STATE_FIELD_OFFSET)
-    if state is None or state > 0xFF:
-        return None
-    return endturn
-
-
 def is_gladius_foreground(pid):
     hwnd = user32.GetForegroundWindow()
     if not hwnd:
@@ -480,12 +458,7 @@ def main():
         print(f"OpenProcess failed (WinError {ctypes.get_last_error()}).")
         sys.exit(1)
 
-    object_base = locate_endturnbutton_fast(hProcess, base)
-    if object_base is not None:
-        print(f"Found EndTurnButton via pointer chain: 0x{object_base:016X}")
-    else:
-        print("Fast chain unavailable (not in battle?). Falling back to vtable scan...")
-        object_base = locate_endturnbutton(hProcess, base)
+    object_base = locate_endturnbutton(hProcess, base)
     if object_base is None:
         print("Could not locate the EndTurnButton object. Is a game currently loaded?")
         kernel32.CloseHandle(hProcess)
