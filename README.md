@@ -341,6 +341,14 @@ across further sessions, it was brought back down to **250ms** as a
 middle ground — still comfortably clear of the closing-UI race, with
 less added latency on every End Turn press than 350ms.
 
+Per-state settle delays (instead of one shared value for every
+auto-press state) were discussed and deliberately deferred: it's a small,
+fully reversible change to add later — swap each config value from
+`true`/`false` to `false`/a delay-in-ms number, and replace the single
+`time.sleep(SETTLE_DELAY_SECONDS)` call with a lookup keyed on the
+triggering state — so there's no reason to build it before a real state
+actually needs a different delay than the others.
+
 **Two more things found in the same playtest:**
 
 - **State `2` can appear before you're actually in the turn loop** (e.g.
@@ -818,18 +826,52 @@ untried:**
 - State `3` identified as `Execute Queued Orders` — updated in the state
   table above and in `STATE_NAMES` in both `poll_endturn_state.py` and
   `auto_end_turn.py`.
-- Idea for later: a small JSON config file to make the set of
-  auto-press states user-configurable, instead of hardcoding `== 2`
-  (End Turn) as the only trigger — e.g. letting a user opt in to
-  auto-advancing on `Execute Queued Orders` too, or whichever other
-  states make sense for their playstyle. Not started.
 - Gameplay caution, unconfirmed: if `Execute Queued Orders` is left
   until the last available button-worthy state and one of the queued
   units runs into an enemy along its path, it may skip that unit's
-  attack chance for the turn. Not yet verified against `auto_end_turn.py`
-  specifically since the helper never fires on state `3` — noted here as
-  a gameplay behavior to watch for, and as a reason to be cautious if the
-  JSON-config idea above ever adds `3` to the auto-press set.
+  attack chance for the turn. Worth keeping in mind before enabling
+  `ExecuteQueuedOrders` in the config below.
+
+### Configurable auto-press states (`auto_press_config.json`)
+
+`auto_end_turn.py` no longer hardcodes "state 2 (End Turn) is the only
+thing worth pressing Space for." It reads `auto_press_config.json` (next
+to the script) at startup — a flat `{"StateName": true/false}` map — and
+builds the set of state values to auto-press from whichever entries are
+`true`. Default file ships with only `"EndTurn": true`; the other 7
+toggle any of the button's other real meanings on if you want a state
+auto-advanced too (e.g. `"ExecuteQueuedOrders": true`, mindful of the
+caution above).
+
+```json
+{
+  "EndTurn": true,
+  "ChooseResearch": false,
+  "ExecuteQueuedOrders": false,
+  "ExitCity": false,
+  "OrderCity": false,
+  "OrderUnits": false,
+  "SkipCity": false,
+  "SkipUnit": false
+}
+```
+
+Notes on the design:
+- `"Please Wait"` (state 7) is deliberately not a valid key — it's a
+  processing overlay, not a real `NextTask` meaning, so there's never a
+  sensible reason to auto-press through it.
+- `"ClearNotifications"` is also not yet a valid key — its numeric state
+  value hasn't been observed live (see the state table above), so
+  there's nothing to map it to. Add it to `STATE_VALUE_BY_NAME` in
+  `auto_end_turn.py` once that value is confirmed.
+- If the file is missing, unreadable, or not valid JSON, the tool prints
+  a message and falls back to `EndTurn`-only behavior rather than
+  failing to start. Unknown keys are ignored with a printed warning
+  rather than rejecting the whole file.
+- All enabled states share one `SETTLE_DELAY_SECONDS` (currently 250ms)
+  rather than a per-state delay. Per-state delays were considered and
+  deliberately deferred — see the note in the settle-delay section above
+  for why this isn't a hard retrofit if it's ever actually needed.
 
 
 ## Key reference facts

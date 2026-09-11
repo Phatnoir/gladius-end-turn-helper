@@ -4,27 +4,32 @@ Auto-End-Turn helper for Warhammer 40,000: Gladius - Relics of War.
 Locates the live gladius::gui::world::EndTurnButton object the same way
 find_endturnbutton.py / poll_endturn_state.py do (vtable scan, clustering),
 then continuously reads the confirmed state field at object_base + 0x468.
-The instant that field transitions INTO 2 ("End Turn" ready) - not while
-it merely stays at 2 - it waits SETTLE_DELAY_SECONDS, re-checks the state
-is still 2, and then synthesizes a single Space keypress via SendInput,
-exactly as if you had pressed Space yourself. The settle delay exists
-because at least one transition (Choose Research -> End Turn) was
-observed to sometimes have the state flip to 2 slightly before the
-research screen's own closing animation/overlay actually releases input,
-which could swallow an immediately-sent keystroke.
+The instant that field transitions INTO one of the enabled states (see
+auto_press_config.json) - not while it merely stays there - it waits
+SETTLE_DELAY_SECONDS, re-checks the state hasn't changed, and then
+synthesizes a single Space keypress via SendInput, exactly as if you had
+pressed Space yourself. The settle delay exists because at least one
+transition (Choose Research -> End Turn) was observed to sometimes have
+the state flip before the closing screen's own animation/overlay actually
+releases input, which could swallow an immediately-sent keystroke.
+
+Which states trigger a keypress is controlled by auto_press_config.json,
+a flat {"StateName": true/false} map next to this script. If the file is
+missing or fails to parse, only "EndTurn" is enabled by default so the
+tool still works out of the box.
 
 Safety notes:
 - Space is bound to Controls/NextTask, the same polymorphic control used
   for every one of the button's ~9 meanings (Order Units, Skip City,
   etc.), not a dedicated "end turn" key. Correctness rests entirely on
-  the state == 2 gate; if that gate were ever wrong, the worst case is an
-  extra Space press that just advances to the next unit/city, same as a
-  stray real keypress would.
+  the enabled-states gate; if that gate were ever wrong, the worst case is
+  an extra Space press that just advances to the next unit/city, same as
+  a stray real keypress would.
 - The keypress only fires while Gladius is the foreground/focused window.
   It never steals or forces focus - if you've alt-tabbed away, the
   transition is skipped (and will not retroactively fire once you tab
-  back, since it already left state 2 or a later poll will just see it's
-  no longer state 2).
+  back, since it already left the enabled state or a later poll will
+  just see it's no longer in one).
 - Locating the object is read-only (OpenProcess with only
   PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, ReadProcessMemory). No
   memory writes, no injection, no debugger, no suspension. The only
@@ -41,6 +46,8 @@ Usage:
 
 import ctypes
 from ctypes import wintypes
+import json
+import os
 import struct
 import sys
 import time
@@ -60,7 +67,6 @@ PAGE_GUARD = 0x100
 MAX_PATH = 260
 
 STATE_FIELD_OFFSET = 0x468
-END_TURN_VALUE = 2
 POLL_INTERVAL_SECONDS = 0.25
 SETTLE_DELAY_SECONDS = 0.25
 
@@ -75,6 +81,58 @@ STATE_NAMES = {
     8: "Skip City",
     9: "Skip Unit",
 }
+
+# Config keys accepted in auto_press_config.json. "Please Wait" (7) is
+# deliberately excluded - it's a processing overlay, not a real NextTask
+# meaning, so there's never a sensible reason to auto-press through it.
+# "ClearNotifications" is also excluded - its numeric state value hasn't
+# been observed live yet (see README), so there's nothing to map it to.
+STATE_VALUE_BY_NAME = {
+    "ChooseResearch": 1,
+    "EndTurn": 2,
+    "ExecuteQueuedOrders": 3,
+    "ExitCity": 4,
+    "OrderCity": 5,
+    "OrderUnits": 6,
+    "SkipCity": 8,
+    "SkipUnit": 9,
+}
+
+CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_press_config.json")
+DEFAULT_AUTO_PRESS_STATES = {STATE_VALUE_BY_NAME["EndTurn"]}
+
+
+def load_auto_press_states(path):
+    """Read {"StateName": true/false} from path and return the set of enabled
+    state values. Falls back to {EndTurn} if the file is missing, unreadable,
+    or not valid JSON, so the tool still works with no config file present."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        print(f"No config file at {path} - defaulting to EndTurn only.")
+        return set(DEFAULT_AUTO_PRESS_STATES)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Could not read {path} ({exc}) - defaulting to EndTurn only.")
+        return set(DEFAULT_AUTO_PRESS_STATES)
+
+    if not isinstance(raw, dict):
+        print(f"{path} does not contain a JSON object - defaulting to EndTurn only.")
+        return set(DEFAULT_AUTO_PRESS_STATES)
+
+    enabled = set()
+    for name, value in raw.items():
+        if name not in STATE_VALUE_BY_NAME:
+            print(f"Ignoring unknown state name in {os.path.basename(path)}: {name!r}")
+            continue
+        if value:
+            enabled.add(STATE_VALUE_BY_NAME[name])
+
+    if not enabled:
+        print("Warning: no states enabled in config - Space will never be sent.")
+
+    return enabled
+
 
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
@@ -442,6 +500,12 @@ def send_space_keypress():
 
 
 def main():
+    auto_press_states = load_auto_press_states(CONFIG_FILE)
+    enabled_names = sorted(
+        name for name, val in STATE_VALUE_BY_NAME.items() if val in auto_press_states
+    )
+    print(f"Auto-press enabled for: {', '.join(enabled_names) if enabled_names else '(none)'}")
+
     pid = find_pid_by_name("Gladius.exe")
     if pid is None:
         print("Could not find a running Gladius.exe process.")
@@ -466,7 +530,7 @@ def main():
 
     field_address = object_base + STATE_FIELD_OFFSET
     print(f"\nPolling +0x{STATE_FIELD_OFFSET:X} at 0x{field_address:016X} every {POLL_INTERVAL_SECONDS}s.")
-    print("Space will be sent automatically the instant state becomes 2 (End Turn ready),")
+    print("Space will be sent automatically on entering an enabled state,")
     print("but only while Gladius is the foreground window.")
     print("Controls: Ctrl+Alt+P = pause/resume, Ctrl+Alt+Q = quit. Play normally.\n")
 
@@ -494,7 +558,7 @@ def main():
             now_foreground = is_gladius_foreground(pid)
             if now_foreground != was_foreground:
                 if now_foreground:
-                    print("Gladius is now focused - Space will be sent on End Turn.")
+                    print("Gladius is now focused - Space will be sent on enabled states.")
                 else:
                     print("Gladius lost focus - Space will NOT be sent until it's focused again.")
                 was_foreground = now_foreground
@@ -506,11 +570,11 @@ def main():
 
             if value != last_value:
                 label = STATE_NAMES.get(value, "(unrecognized state)")
-                marker = "  <-- END TURN READY" if value == END_TURN_VALUE else ""
+                marker = "  <-- WILL AUTO-PRESS" if value in auto_press_states else ""
                 timestamp = time.strftime("%H:%M:%S")
                 print(f"[{timestamp}] state = {value:<3} {label}{marker}")
 
-                if value == END_TURN_VALUE and last_value != END_TURN_VALUE:
+                if value in auto_press_states:
                     if paused:
                         print("  (paused - not sending Space)")
                     elif not now_foreground:
@@ -522,7 +586,7 @@ def main():
                         # in the meantime.
                         time.sleep(SETTLE_DELAY_SECONDS)
                         confirm_value = read_u32(hProcess, field_address)
-                        if confirm_value != END_TURN_VALUE:
+                        if confirm_value != value:
                             print("  (state changed during settle delay - not sending Space)")
                             value = confirm_value if confirm_value is not None else value
                         else:
