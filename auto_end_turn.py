@@ -1,17 +1,19 @@
 """
 Auto-End-Turn helper for Warhammer 40,000: Gladius - Relics of War.
 
-Locates the live gladius::gui::world::EndTurnButton object the same way
-find_endturnbutton.py / poll_endturn_state.py do (vtable scan, clustering),
-then continuously reads the confirmed state field at object_base + 0x468.
-The instant that field transitions INTO one of the enabled states (see
-auto_press_config.json) - not while it merely stays there - it waits
-SETTLE_DELAY_SECONDS, re-checks the state hasn't changed, and then
-synthesizes a single Space keypress via SendInput, exactly as if you had
-pressed Space yourself. The settle delay exists because at least one
-transition (Choose Research -> End Turn) was observed to sometimes have
-the state flip before the closing screen's own animation/overlay actually
-releases input, which could swallow an immediately-sent keystroke.
+Locates the live gladius::gui::world::EndTurnButton object by scanning the
+process's committed memory for one of its known vtable pointers, then
+verifying the surrounding object layout against the button's other known
+vtable offsets (see locate_endturnbutton() below for the exact method).
+Once located, it continuously reads the confirmed state field at
+object_base + 0x468. The instant that field transitions INTO one of the
+enabled states (see auto_press_config.json) - not while it merely stays
+there - it waits SETTLE_DELAY_SECONDS, re-checks the state hasn't changed,
+and then synthesizes a single Space keypress via SendInput, exactly as if
+you had pressed Space yourself. The settle delay exists because the state
+field can flip before a closing UI screen (e.g. Choose Research) has fully
+released input, which could otherwise swallow an immediately-sent
+keystroke.
 
 Which states trigger a keypress is controlled by auto_press_config.json,
 a flat {"StateName": true/false} map next to this script. If the file is
@@ -364,8 +366,13 @@ def locate_endturnbutton(hProcess, base):
     Searches for a single vtable needle (WorldListener, at object offset +0x420).
     All 9 vtables were measured to have exactly 1 hit per session, so any one
     suffices. Scanning 1 pattern instead of 9 cuts pattern-search time by ~9x
-    (measured: 82.6s -> ~10s). For each hit, back-calculates the candidate object
-    base and verifies all nine vtable slots at their known offsets. No clustering.
+    (measured: 82.6s -> ~10s). Each raw hit is verified inline (all nine vtable
+    slots checked at their known offsets) as soon as it's found, and the scan
+    returns immediately on the first verified match - no clustering, and no
+    reason to keep reading/searching the rest of the heap once a real object
+    has been confirmed. A stray/stale hit that fails verification (e.g. a
+    leftover copy in freed-but-not-yet-reused memory) is skipped and the scan
+    continues.
     """
     targets = {name: base + rva for name, rva in VTABLE_RVAS.items()}
 
@@ -373,7 +380,7 @@ def locate_endturnbutton(hProcess, base):
     NEEDLE_OFFSET = VTABLE_MEMBER_OFFSET[NEEDLE_NAME]  # 0x420
     needle_bytes = struct.pack("<Q", targets[NEEDLE_NAME])
 
-    hits = []
+    hit_count = 0
 
     addr = 0
     mbi = MEMORY_BASIC_INFORMATION()
@@ -420,9 +427,23 @@ def locate_endturnbutton(hProcess, base):
                 if ok and bytes_read.value > 0:
                     data = buf.raw[: bytes_read.value]
                     t_s = time.time()
-                    for off in find_needle_offsets(data, needle_bytes):
-                        hits.append(region_base + offset + off)
+                    hit_offsets = find_needle_offsets(data, needle_bytes)
                     t_search += time.time() - t_s
+
+                    for off in hit_offsets:
+                        hit_count += 1
+                        hit_addr = region_base + offset + off
+                        candidate_base = hit_addr - NEEDLE_OFFSET
+                        if candidate_base < 0:
+                            continue
+                        matches = verify_candidate_layout(hProcess, candidate_base, targets)
+                        if matches >= MIN_EXACT_OFFSET_MATCHES:
+                            t_total = time.time() - t0
+                            print(f"Scan stopped early at {t_total:.1f}s  "
+                                  f"(reads: {t_read:.1f}s  search: {t_search:.1f}s)  "
+                                  f"after {hit_count} {NEEDLE_NAME} hit(s)")
+                            print(f"Found object base 0x{candidate_base:016X} ({matches}/9 known offsets verified exactly)")
+                            return candidate_base
 
                 offset += chunk_size
 
@@ -431,17 +452,7 @@ def locate_endturnbutton(hProcess, base):
     t_total = time.time() - t0
     print(f"Scan done in {t_total:.1f}s  "
           f"(reads: {t_read:.1f}s  search: {t_search:.1f}s)  "
-          f"{NEEDLE_NAME} hits: {len(hits)}")
-
-    for hit_addr in hits:
-        candidate_base = hit_addr - NEEDLE_OFFSET
-        if candidate_base < 0:
-            continue
-        matches = verify_candidate_layout(hProcess, candidate_base, targets)
-        if matches >= MIN_EXACT_OFFSET_MATCHES:
-            print(f"Found object base 0x{candidate_base:016X} ({matches}/9 known offsets verified exactly)")
-            return candidate_base
-
+          f"{NEEDLE_NAME} hits: {hit_count}")
     print("No candidate reached the required match threshold.")
     return None
 
@@ -539,6 +550,10 @@ def main():
     p_was_down = False
     q_was_down = False
     was_foreground = is_gladius_foreground(pid)
+    if was_foreground:
+        print("Gladius is focused - Space will be sent on enabled states.\n")
+    else:
+        print("Gladius is NOT focused - Space will NOT be sent until it's focused.\n")
 
     try:
         while True:

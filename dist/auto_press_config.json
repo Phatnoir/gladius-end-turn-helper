@@ -1,0 +1,10 @@
+{
+  "EndTurn": true,
+  "ChooseResearch": false,
+  "ExecuteQueuedOrders": false,
+  "ExitCity": false,
+  "OrderCity": false,
+  "OrderUnits": false,
+  "SkipCity": false,
+  "SkipUnit": false
+}

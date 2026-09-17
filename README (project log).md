@@ -813,6 +813,27 @@ The generic-BFS pointer-chain approach has been shelved (see Phase 5 /
 Phase 6 above). The single-needle vtable scan is the current active
 optimization path.
 
+**Early-exit vtable scan — implemented 2026-09-17.** `locate_endturnbutton()`
+(both `auto_end_turn.py` and `poll_endturn_state.py`, previously duplicated
+with the same collect-then-verify structure) now verifies each raw hit
+inline, against the 8/9-offset check, the instant it's found during the
+scan, and `return`s immediately on the first one that clears
+`MIN_EXACT_OFFSET_MATCHES` — instead of always walking the entire heap
+first and only verifying afterward. This is safe regardless of how many
+raw hits exist per session (the strict 8/9 check already rejects a
+stale/wrong candidate on its own - see the "false positives" discussion
+this idea came from), so it isn't "grab the first raw hit," it's
+specifically "verify inline, break on first *verified* pass." A stray or
+stale hit (e.g. a leftover copy in freed-but-not-yet-reused memory) that
+fails verification is skipped and the scan just continues to the next hit
+or region. Expected to help on sessions where the real object sits in an
+early-scanned region and do nothing on sessions where it's late - not
+expected to fix the scan-timing variance itself, which is more likely
+driven by how much heap there is to scan that session (game/save state)
+than by hit count. Not yet measured live for its actual speed impact;
+worth recording timings across a few more sessions to see how often it
+helps in practice.
+
 **Deliberately not pursuing for now — decided against, not just
 untried:**
 - `GetProcessHeaps`/`HeapWalk` as a scan narrower: measured single-needle
