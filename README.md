@@ -369,12 +369,15 @@ actually needs a different delay than the others.
   prints "Gladius lost focus" / "Gladius is now focused" on any change,
   independent of button state. Not yet retested live.
 
-**Remaining from Phase 4 / auto_end_turn.py:**
-1. Playtest the focus-change notification on Windows (tab away/back a
-   few times, confirm the messages print as expected).
-2. Optional: capture the two still-unconfirmed states (`Execute Queued
-   Orders`, `Clear Notifications`) if they come up naturally — not
-   required, no collision risk found so far.
+**Remaining from Phase 4 / auto_end_turn.py — closed out (updated 2026-09-16):**
+1. Focus-change notification playtested on Windows — works as intended.
+2. `Clear Notifications` state: confirmed via extended play that it never
+   appears as a button label in-game. Whatever function backs that
+   `NextTask` meaning, it is not exposed to the player through the End
+   Turn button, so there is no live state value to capture. Deprioritized
+   indefinitely rather than left as a "todo to confirm someday" — not
+   worth adding to `STATE_VALUE_BY_NAME`/`auto_press_config.json` unless
+   this assumption changes.
 
 **Current status of the object locator (updated 2026-09-11):**
 - The reliable locator is the vtable structural scan in
@@ -758,31 +761,37 @@ Pointer traversal still uses `read_u64`.
 
 State 7 ("Please Wait") also added to `STATE_NAMES` in both scripts.
 
-### Next-session checklist (not yet done)
+### Next-session checklist — measured (updated 2026-09-16)
 
-- Run `poll_endturn_state.py` or `auto_end_turn.py` on multiple
-  completely fresh Gladius launches and record the actual scan timing
-  from the "Scan done in X.Xs" line.
-- Confirm the single-needle locator finds the object correctly and
-  achieves 9/9 on the structural fingerprint.
-- If memory reads become the dominant cost after the pattern-search
-  improvement, investigate region selection. If pattern search remains
-  dominant, investigate the matcher (e.g. a native extension or mmap).
+- Run across several completely fresh Gladius launches: scan time lands
+  in the **8–18s range**, well under the ~18–20s projection (and far
+  under the original ~94s full 9-needle scan).
+- Single-needle locator achieves **9/9** on the structural fingerprint
+  every launch tested so far — no misses observed.
+- No file-based logging of scan timing exists (`auto_end_turn.py` only
+  prints "Scan done in X.Xs" to console, nothing persisted) — the numbers
+  above are from a handful of manual runs, not an automated log. Build a
+  log file only if a larger sample or historical record is actually
+  wanted later.
+- Given consistent sub-20s timing and 9/9 accuracy, no further
+  region-selection or matcher investigation is currently warranted.
 
-### Future hypothesis: region-level pre-filter (not yet investigated)
+### Future hypothesis: region-level pre-filter (deprioritized 2026-09-16)
 
 We now know what `EndTurnButton` looks like structurally. We do not yet
 know whether the memory region or allocation *containing* it has
 reproducible characteristics across launches.
 
-After confirming the single-needle scanner on several cold launches,
-record the `VirtualQueryEx` properties of the containing region for each
-confirmed find: `AllocationBase`, `RegionSize`, `Type`, `State`,
-`Protect`, and any other structural attributes visible from the outside.
-If these are consistent across launches, they could serve as a first-stage
-filter — reject regions that don't match, then apply the single-needle
-scan only to what remains. This could reduce the amount of memory that
-needs to be searched without hardcoding fragile absolute heap addresses.
+The single-needle scan already measures 8–18s with 9/9 accuracy across
+fresh launches (see checklist above) — comfortably fast enough in
+practice, so this further optimization is deprioritized rather than
+pursued now. If it's ever revisited: after confirming the single-needle
+scanner on several cold launches, record the `VirtualQueryEx` properties
+of the containing region for each confirmed find: `AllocationBase`,
+`RegionSize`, `Type`, `State`, `Protect`, and any other structural
+attributes visible from the outside. If these are consistent across
+launches, they could serve as a first-stage filter — reject regions that
+don't match, then apply the single-needle scan only to what remains.
 
 **Do not assume this filter is viable until measurements demonstrate it.**
 A possible staged locator (if evidence supports each stage):
@@ -806,12 +815,11 @@ optimization path.
 
 **Deliberately not pursuing for now — decided against, not just
 untried:**
-- `GetProcessHeaps`/`HeapWalk` as a scan narrower: may be revisited now
-  that the pointer-chain avenue is shelved, if the single-needle scan
-  still proves too slow after measurement.
-- Parallelizing the scan across threads: viable if pattern search
-  remains the dominant cost after the single-needle change. Not worth
-  implementing until the single-needle timing is measured.
+- `GetProcessHeaps`/`HeapWalk` as a scan narrower: measured single-needle
+  timing (8–18s, see Phase 6 checklist) is fast enough in practice —
+  not pursuing this unless that changes.
+- Parallelizing the scan across threads: same call — single-needle
+  timing is already comfortably fast, not worth the complexity now.
 - A background tray watcher and compiling to a PyInstaller `.exe` were
   considered as distribution improvements. Still decided against: the
   goal is a readable `.py` a user runs themselves, not a binary that
