@@ -22,3 +22,13 @@ Thumbs.db
 pointer_scan_*.txt
 snapshot_*.bin
 snapshot_*.txt
+
+# Per-user settings. auto_end_turn.py creates a default one (EndTurn only)
+# on first run if it's missing, so there's nothing to ship.
+auto_press_config.json
+
+# Claude Code per-machine permissions.
+.claude/settings.local.json
+
+# Private reference material (e.g. distribution permission screenshots).
+docs/
