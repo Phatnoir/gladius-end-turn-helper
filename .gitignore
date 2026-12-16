@@ -27,7 +27,8 @@ snapshot_*.txt
 # on first run if it's missing, so there's nothing to ship.
 auto_press_config.json
 
-# Claude Code per-machine permissions.
+# Claude Code per-machine settings.
+.claude/settings.json
 .claude/settings.local.json
 
 # Private reference material (e.g. distribution permission screenshots).
