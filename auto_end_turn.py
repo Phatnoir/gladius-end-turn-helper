@@ -576,6 +576,10 @@ def watch_button(hProcess, pid, object_base, first_vtable, auto_press_states, ho
                         if confirm != value:
                             print("    (state changed during settle delay - not sending Space)")
                             value = confirm if confirm is not None else value
+                        elif hotkeys.paused:
+                            print("    (paused during settle delay - not sending Space)")
+                        elif not is_foreground(pid):
+                            print("    (Gladius lost focus during settle delay - not sending Space)")
                         else:
                             send_space_keypress()
                             print("    -> sent Space")
