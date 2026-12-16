@@ -39,4 +39,8 @@ An independent project, not an official Proxy Studios or Slitherine tool. Free a
 ## Repository layout
 
 - `auto_end_turn.py`: the helper. It's the only file you need.
-- `investigation/`: the research scripts, memory snapshots and `PROJECT_LOG.md` from working out how the button works. You don't need any of it to run the helper. Those scripts still hardcode the pre-December 2026 vtable addresses.
+- `investigation/`: how this was figured out. It holds the research scripts, memory snapshots and `PROJECT_LOG.md`. You don't need any of it to run the helper.
+
+## Checking the work yourself
+
+A tool that reads a game's memory shouldn't be taken on trust. [`investigation/PROJECT_LOG.md`](investigation/PROJECT_LOG.md) records how each piece was worked out: why an XML mod couldn't do this, how the button object and its vtables were identified, how the state field at `+0x468` was found by diffing memory snapshots, and how the December 2026 update was handled. The note at the top of the log points to the sections that back each fact. The log is a working notebook, so parts of it are outdated, and the scripts in that folder still use the September 2026 addresses.

@@ -1,5 +1,25 @@
 # Gladius Auto-End-Turn Helper — Investigation Log
 
+> **About this log.** This is the working notebook from figuring out how the
+> End Turn button works inside `Gladius.exe`. It's published so you can check
+> where every memory address and offset in `auto_end_turn.py` came from,
+> instead of taking them on trust. The phases are roughly in the order the
+> work happened, but sections were updated in place as things were learned,
+> so some details (especially the September 2026 addresses) are now
+> outdated. `README.md` describes the helper as it works today.
+>
+> If you only want to verify the important facts:
+> - **Which object, and its vtables:** Phase 2 (class name and interfaces from
+>   the PDB) and Phase 7 (the same data read from the exe's RTTI, which is
+>   what the helper does at startup).
+> - **That the object is found correctly:** Phase 4 (vtable scan, and the
+>   layout check against all nine vtables).
+> - **That `+0x468` is the button's state and what each value means:** Phase 4,
+>   "Finding the state field" (memory snapshots diffed across button states,
+>   then continuous polling during play), plus the live re-check in Phase 7.
+> - **That the helper only reads memory:** the ground rules below, and
+>   `auto_end_turn.py` itself (it opens the process with read-only access).
+
 ## Goal
 
 Warhammer 40,000: Gladius - Relics of War has an "End Turn" button whose
@@ -26,7 +46,7 @@ This is a matter of gameplay and can be ignored.
 - No screenshot/OCR-based detection — explicitly out of scope by request.
 - Read-only observation of the running game, eventually followed by a
   normal synthesized keypress (`SendInput`) once we can reliably detect
-  the "End Turn" state. We have not yet reached the keypress step.
+  the "End Turn" state. (The keypress step was built after Phase 4; see "Where we left off".)
 
 ## Phase 1 — Pure-XML mod: ruled out
 
@@ -902,6 +922,44 @@ Notes on the design:
   deliberately deferred — see the note in the settle-delay section above
   for why this isn't a hard retrofit if it's ever actually needed.
 
+
+## Phase 7 — December 2026 game update: addresses read from RTTI
+
+A Gladius update on 2026-12-15 rewrote `Gladius.exe` and `Gladius.pdb`, and
+the helper stopped finding the button. The cause was the nine hardcoded
+vtable RVAs: the new exe is larger, so every vtable moved (e.g. Blueprintable
+`0x664B38` → `0x6F14C0`, WorldListener `0x664F38` → `0x6F18C8`).
+
+Rather than re-extract the new addresses from the PDB, the helper now reads
+them from the MSVC RTTI that ships inside `Gladius.exe` itself:
+
+1. Find the mangled class name `.?AVEndTurnButton@world@gui@gladius@@` in the
+   exe. It sits 16 bytes into the class's TypeDescriptor.
+2. Find every CompleteObjectLocator in `.rdata` that points at that
+   TypeDescriptor (signature `1`, and its self-RVA matches its own position).
+   There is one per vtable, and its `offset` field is where that vtable sits
+   inside the object.
+3. Each vtable is the slot right after a pointer to its locator.
+
+On the new build this found exactly nine vtables, at object offsets `+0x000`,
+`+0x010`, `+0x018`, `+0x040`, `+0x300`, `+0x348`, `+0x390`, `+0x3D8` and `+0x420`.
+These match the layout found by hand in Phase 4, which independently confirms
+that layout. The lookup takes about 0.01 s and needs no PDB or external tools.
+
+Live check against a running game on the new build: the scan found the object
+in 6.7 s with 9/9 vtables matching. The state field was still at `+0x468`, and
+values followed real play exactly (Choose Research → Exit City → End Turn →
+Please Wait → Skip Unit / Order Units).
+
+What's still build-specific: the `+0x468` offset and the state numbers. They
+belong to the button's own data, which RTTI doesn't describe. If a future
+patch moves them, the helper logs "unknown value" warnings, and the Phase 4
+snapshot method is how to find them again.
+
+The same session also changed the helper so it waits for Gladius and a loaded
+save, rescans when the button goes away, and uses proper global hotkeys. The
+scripts in this folder were not updated and still contain the September
+addresses. The reference table below also describes the September build.
 
 ## Key reference facts
 
